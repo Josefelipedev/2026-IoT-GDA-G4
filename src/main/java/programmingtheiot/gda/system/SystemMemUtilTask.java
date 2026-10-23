@@ -37,15 +37,29 @@ public class SystemMemUtilTask extends BaseSystemUtilTask
 	 */
 	public SystemMemUtilTask()
 	{
-		super(ConfigConst.NOT_SET, ConfigConst.DEFAULT_TYPE_ID);
+		super(ConfigConst.MEM_UTIL_NAME, ConfigConst.MEM_UTIL_TYPE);
 	}
 	
 	
 	// public methods
 	
 	@Override
+	@SuppressWarnings("deprecation")
 	public float getTelemetryValue()
 	{
+		java.lang.management.OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
+		
+		if (osBean instanceof com.sun.management.OperatingSystemMXBean) {
+			com.sun.management.OperatingSystemMXBean sunBean = (com.sun.management.OperatingSystemMXBean) osBean;
+			double total = (double) sunBean.getTotalPhysicalMemorySize();
+			double free  = (double) sunBean.getFreePhysicalMemorySize();
+			
+			if (total > 0.0d) {
+				_Logger.fine("System mem total: " + total + "; free: " + free);
+				return (float) ((total - free) / total * 100.0d);
+			}
+		}
+		
 		MemoryUsage memUsage = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
 		double memUsed = (double) memUsage.getUsed();
 		double memMax  = (double) memUsage.getMax();

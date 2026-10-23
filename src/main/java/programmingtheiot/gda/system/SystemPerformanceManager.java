@@ -93,6 +93,10 @@ public class SystemPerformanceManager
 		if (! this.isStarted) {
 			_Logger.info("SystemPerformanceManager is starting...");
 			
+			if (this.schedExecSvc == null || this.schedExecSvc.isShutdown()) {
+				this.schedExecSvc = Executors.newScheduledThreadPool(1);
+			}
+			
 			ScheduledFuture<?> futureTask =
 				this.schedExecSvc.scheduleAtFixedRate(this.taskRunner, 1L, this.pollRate, TimeUnit.SECONDS);
 			
@@ -106,7 +110,22 @@ public class SystemPerformanceManager
 	
 	public boolean stopManager()
 	{
+		if (! this.isStarted) {
+			_Logger.info("SystemPerformanceManager is already stopped.");
+			return false;
+		}
+		
 		this.schedExecSvc.shutdown();
+		
+		try {
+			if (! this.schedExecSvc.awaitTermination(5L, TimeUnit.SECONDS)) {
+				this.schedExecSvc.shutdownNow();
+			}
+		} catch (InterruptedException e) {
+			this.schedExecSvc.shutdownNow();
+			Thread.currentThread().interrupt();
+		}
+		
 		this.isStarted = false;
 		
 		_Logger.info("SystemPerformanceManager is stopped.");

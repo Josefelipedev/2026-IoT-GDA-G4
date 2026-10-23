@@ -31,19 +31,33 @@ public class SystemCpuUtilTask extends BaseSystemUtilTask
 	 */
 	public SystemCpuUtilTask()
 	{
-		super(ConfigConst.NOT_SET, ConfigConst.DEFAULT_TYPE_ID);
+		super(ConfigConst.CPU_UTIL_NAME, ConfigConst.CPU_UTIL_TYPE);
 	}
 	
 	
 	// public methods
 	
 	@Override
+	@SuppressWarnings("deprecation")
 	public float getTelemetryValue()
 	{
 		OperatingSystemMXBean mxBean = ManagementFactory.getOperatingSystemMXBean();
-		double cpuUtil = mxBean.getSystemLoadAverage();
 		
-		return (float) cpuUtil;
+		if (mxBean instanceof com.sun.management.OperatingSystemMXBean) {
+			double cpuLoad = ((com.sun.management.OperatingSystemMXBean) mxBean).getSystemCpuLoad();
+			
+			if (cpuLoad >= 0.0d) {
+				return (float) (cpuLoad * 100.0d);
+			}
+		}
+		
+		double loadAvg = mxBean.getSystemLoadAverage();
+		
+		if (loadAvg < 0.0d) {
+			return -1.0f;
+		}
+		
+		return (float) Math.min(100.0d, loadAvg / mxBean.getAvailableProcessors() * 100.0d);
 	}
 	
 }
