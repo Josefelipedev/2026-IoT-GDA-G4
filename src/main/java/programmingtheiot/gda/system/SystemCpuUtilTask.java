@@ -12,6 +12,7 @@
 package programmingtheiot.gda.system;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
 
 import programmingtheiot.common.ConfigConst;
 
@@ -30,16 +31,33 @@ public class SystemCpuUtilTask extends BaseSystemUtilTask
 	 */
 	public SystemCpuUtilTask()
 	{
-		super(ConfigConst.NOT_SET, ConfigConst.DEFAULT_TYPE_ID);
+		super(ConfigConst.CPU_UTIL_NAME, ConfigConst.CPU_UTIL_TYPE);
 	}
 	
 	
 	// public methods
 	
 	@Override
+	@SuppressWarnings("deprecation")
 	public float getTelemetryValue()
 	{
-		return 0.0f;
+		OperatingSystemMXBean mxBean = ManagementFactory.getOperatingSystemMXBean();
+		
+		if (mxBean instanceof com.sun.management.OperatingSystemMXBean) {
+			double cpuLoad = ((com.sun.management.OperatingSystemMXBean) mxBean).getSystemCpuLoad();
+			
+			if (cpuLoad >= 0.0d) {
+				return (float) (cpuLoad * 100.0d);
+			}
+		}
+		
+		double loadAvg = mxBean.getSystemLoadAverage();
+		
+		if (loadAvg < 0.0d) {
+			return -1.0f;
+		}
+		
+		return (float) Math.min(100.0d, loadAvg / mxBean.getAvailableProcessors() * 100.0d);
 	}
 	
 }

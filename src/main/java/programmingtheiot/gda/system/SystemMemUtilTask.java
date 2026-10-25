@@ -13,6 +13,7 @@ package programmingtheiot.gda.system;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
+import java.util.logging.Logger;
 
 import programmingtheiot.common.ConfigConst;
 
@@ -22,6 +23,12 @@ import programmingtheiot.common.ConfigConst;
  */
 public class SystemMemUtilTask extends BaseSystemUtilTask
 {
+	// static
+	
+	private static final Logger _Logger =
+		Logger.getLogger(SystemMemUtilTask.class.getName());
+	
+	
 	// constructors
 	
 	/**
@@ -30,16 +37,38 @@ public class SystemMemUtilTask extends BaseSystemUtilTask
 	 */
 	public SystemMemUtilTask()
 	{
-		super(ConfigConst.NOT_SET, ConfigConst.DEFAULT_TYPE_ID);
+		super(ConfigConst.MEM_UTIL_NAME, ConfigConst.MEM_UTIL_TYPE);
 	}
 	
 	
 	// public methods
 	
 	@Override
+	@SuppressWarnings("deprecation")
 	public float getTelemetryValue()
 	{
-		return 0.0f;
+		java.lang.management.OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
+		
+		if (osBean instanceof com.sun.management.OperatingSystemMXBean) {
+			com.sun.management.OperatingSystemMXBean sunBean = (com.sun.management.OperatingSystemMXBean) osBean;
+			double total = (double) sunBean.getTotalPhysicalMemorySize();
+			double free  = (double) sunBean.getFreePhysicalMemorySize();
+			
+			if (total > 0.0d) {
+				_Logger.fine("System mem total: " + total + "; free: " + free);
+				return (float) ((total - free) / total * 100.0d);
+			}
+		}
+		
+		MemoryUsage memUsage = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+		double memUsed = (double) memUsage.getUsed();
+		double memMax  = (double) memUsage.getMax();
+		
+		_Logger.fine("Mem used: " + memUsed + "; Mem Max: " + memMax);
+		
+		double memUtil = (memUsed / memMax) * 100.0d;
+		
+		return (float) memUtil;
 	}
 	
 }
