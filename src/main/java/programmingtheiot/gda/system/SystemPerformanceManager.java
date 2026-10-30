@@ -24,10 +24,6 @@ import programmingtheiot.common.IDataMessageListener;
 import programmingtheiot.common.ResourceNameEnum;
 import programmingtheiot.data.SystemPerformanceData;
 
-/**
- * Shell representation of class for student implementation.
- * 
- */
 public class SystemPerformanceManager
 {
 	// static
@@ -43,6 +39,10 @@ public class SystemPerformanceManager
 	private ScheduledExecutorService schedExecSvc = null;
 	private SystemCpuUtilTask sysCpuUtilTask = null;
 	private SystemMemUtilTask sysMemUtilTask = null;
+	private SystemDiskUtilTask sysDiskUtilTask = null;
+	
+	private String locationID = ConfigConst.NOT_SET;
+	private IDataMessageListener dataMsgListener = null;
 	
 	private Runnable taskRunner = null;
 	private boolean  isStarted  = false;
@@ -64,9 +64,14 @@ public class SystemPerformanceManager
 			this.pollRate = ConfigConst.DEFAULT_POLL_CYCLES;
 		}
 		
-		this.schedExecSvc   = Executors.newScheduledThreadPool(1);
-		this.sysCpuUtilTask = new SystemCpuUtilTask();
-		this.sysMemUtilTask = new SystemMemUtilTask();
+		this.locationID =
+			ConfigUtil.getInstance().getProperty(
+				ConfigConst.GATEWAY_DEVICE, ConfigConst.DEVICE_LOCATION_ID_KEY, ConfigConst.NOT_SET);
+		
+		this.schedExecSvc    = Executors.newScheduledThreadPool(1);
+		this.sysCpuUtilTask  = new SystemCpuUtilTask();
+		this.sysMemUtilTask  = new SystemMemUtilTask();
+		this.sysDiskUtilTask = new SystemDiskUtilTask();
 		
 		this.taskRunner = () -> {
 			this.handleTelemetry();
@@ -78,14 +83,30 @@ public class SystemPerformanceManager
 	
 	public void handleTelemetry()
 	{
-		float cpuUtil = this.sysCpuUtilTask.getTelemetryValue();
-		float memUtil = this.sysMemUtilTask.getTelemetryValue();
+		float cpuUtil  = this.sysCpuUtilTask.getTelemetryValue();
+		float memUtil  = this.sysMemUtilTask.getTelemetryValue();
+		float diskUtil = this.sysDiskUtilTask.getTelemetryValue();
 		
-		_Logger.info("CPU utilization: " + cpuUtil + ", Mem utilization: " + memUtil);
+		_Logger.info(
+			"CPU utilization: " + cpuUtil + ", Mem utilization: " + memUtil + ", Disk utilization: " + diskUtil);
+		
+		SystemPerformanceData sysPerfData = new SystemPerformanceData();
+		sysPerfData.setLocationID(this.locationID);
+		sysPerfData.setCpuUtilization(cpuUtil);
+		sysPerfData.setMemoryUtilization(memUtil);
+		sysPerfData.setDiskUtilization(diskUtil);
+		
+		if (this.dataMsgListener != null) {
+			this.dataMsgListener.handleSystemPerformanceMessage(
+				ResourceNameEnum.GDA_SYSTEM_PERF_MSG_RESOURCE, sysPerfData);
+		}
 	}
 	
 	public void setDataMessageListener(IDataMessageListener listener)
 	{
+		if (listener != null) {
+			this.dataMsgListener = listener;
+		}
 	}
 	
 	public boolean startManager()
