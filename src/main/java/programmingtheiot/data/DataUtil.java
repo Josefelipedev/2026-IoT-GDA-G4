@@ -18,10 +18,6 @@ import java.util.List;
 
 import com.google.gson.Gson;
 
-/**
- * Shell representation of class for student implementation.
- *
- */
 public class DataUtil
 {
 	// static
@@ -41,6 +37,7 @@ public class DataUtil
 	
 	// private var's
 	
+	private Gson gson = new Gson();
 	
 	// constructors
 	
@@ -58,7 +55,11 @@ public class DataUtil
 	
 	public String actuatorDataToJson(ActuatorData actuatorData)
 	{
-		return null;
+		if (actuatorData == null) {
+			return null;
+		}
+		
+		return this.gson.toJson(actuatorData);
 	}
 	
 	public String actuatorDataToTimeAndValueJson(ActuatorData actuatorData)
@@ -68,7 +69,11 @@ public class DataUtil
 	
 	public String sensorDataToJson(SensorData sensorData)
 	{
-		return null;
+		if (sensorData == null) {
+			return null;
+		}
+		
+		return this.gson.toJson(sensorData);
 	}
 	
 	public String sensorDataToTimeAndValueJson(SensorData sensorData)
@@ -78,7 +83,11 @@ public class DataUtil
 	
 	public String systemPerformanceDataToJson(SystemPerformanceData sysPerfData)
 	{
-		return null;
+		if (sysPerfData == null) {
+			return null;
+		}
+		
+		return this.gson.toJson(sysPerfData);
 	}
 	
 	public String systemStateDataToJson(SystemStateData sysStateData)
@@ -88,17 +97,29 @@ public class DataUtil
 	
 	public ActuatorData jsonToActuatorData(String jsonData)
 	{
-		return null;
+		if (jsonData == null || jsonData.trim().isEmpty()) {
+			return null;
+		}
+		
+		return this.gson.fromJson(jsonData, ActuatorData.class);
 	}
 	
 	public SensorData jsonToSensorData(String jsonData)
 	{
-		return null;
+		if (jsonData == null || jsonData.trim().isEmpty()) {
+			return null;
+		}
+		
+		return this.gson.fromJson(jsonData, SensorData.class);
 	}
 	
 	public SystemPerformanceData jsonToSystemPerformanceData(String jsonData)
 	{
-		return null;
+		if (jsonData == null || jsonData.trim().isEmpty()) {
+			return null;
+		}
+		
+		return this.gson.fromJson(jsonData, SystemPerformanceData.class);
 	}
 	
 	public SystemStateData jsonToSystemStateData(String jsonData)

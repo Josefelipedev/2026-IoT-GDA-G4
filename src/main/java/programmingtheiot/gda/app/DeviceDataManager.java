@@ -34,10 +34,8 @@ import programmingtheiot.gda.connection.MqttClientConnector;
 import programmingtheiot.gda.connection.RedisPersistenceAdapter;
 import programmingtheiot.gda.connection.SmtpClientConnector;
 
-/**
- * Shell representation of class for student implementation.
- *
- */
+import programmingtheiot.gda.system.SystemPerformanceManager;
+
 public class DeviceDataManager implements IDataMessageListener
 {
 	// static
@@ -52,6 +50,7 @@ public class DeviceDataManager implements IDataMessageListener
 	private boolean enableCloudClient = false;
 	private boolean enableSmtpClient = false;
 	private boolean enablePersistenceClient = false;
+	private boolean enableSystemPerf = false;
 	
 	private IActuatorDataListener actuatorDataListener = null;
 	private IPubSubClient mqttClient = null;
@@ -59,6 +58,7 @@ public class DeviceDataManager implements IDataMessageListener
 	private IPersistenceClient persistenceClient = null;
 	private IRequestResponseClient smtpClient = null;
 	private CoapServerGateway coapServer = null;
+	private SystemPerformanceManager sysPerfMgr = null;
 	
 	// constructors
 	
@@ -66,7 +66,24 @@ public class DeviceDataManager implements IDataMessageListener
 	{
 		super();
 		
-		initConnections();
+		ConfigUtil configUtil = ConfigUtil.getInstance();
+		
+		this.enableMqttClient =
+			configUtil.getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_MQTT_CLIENT_KEY);
+		
+		this.enableCoapServer =
+			configUtil.getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_COAP_SERVER_KEY);
+		
+		this.enableCloudClient =
+			configUtil.getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_CLOUD_CLIENT_KEY);
+		
+		this.enableSmtpClient =
+			configUtil.getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_SMTP_CLIENT_KEY);
+		
+		this.enablePersistenceClient =
+			configUtil.getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_PERSISTENCE_CLIENT_KEY);
+		
+		initManager();
 	}
 	
 	public DeviceDataManager(
@@ -78,7 +95,13 @@ public class DeviceDataManager implements IDataMessageListener
 	{
 		super();
 		
-		initConnections();
+		this.enableMqttClient        = enableMqttClient;
+		this.enableCoapServer        = enableCoapClient;
+		this.enableCloudClient       = enableCloudClient;
+		this.enableSmtpClient        = enableSmtpClient;
+		this.enablePersistenceClient = enablePersistenceClient;
+		
+		initManager();
 	}
 	
 	
@@ -87,43 +110,111 @@ public class DeviceDataManager implements IDataMessageListener
 	@Override
 	public boolean handleActuatorCommandResponse(ResourceNameEnum resourceName, ActuatorData data)
 	{
-		return false;
+		if (data == null) {
+			_Logger.warning("Actuator response is null. Ignoring.");
+			return false;
+		}
+		
+		_Logger.info("Handling actuator response: " + data.getName());
+		
+		if (data.hasError()) {
+			_Logger.warning("Error flag set for ActuatorData instance.");
+		}
+		
+		this.handleIncomingDataAnalysis(resourceName, data);
+		
+		return true;
 	}
 
 	@Override
 	public boolean handleActuatorCommandRequest(ResourceNameEnum resourceName, ActuatorData data)
 	{
-		return false;
+		if (data == null) {
+			_Logger.warning("Actuator request is null. Ignoring.");
+			return false;
+		}
+		
+		_Logger.info("Handling actuator request: " + data.getName());
+		
+		return true;
 	}
 
 	@Override
 	public boolean handleIncomingMessage(ResourceNameEnum resourceName, String msg)
 	{
-		return false;
+		if (msg == null || msg.trim().isEmpty()) {
+			_Logger.warning("Incoming message is null or empty. Ignoring.");
+			return false;
+		}
+		
+		_Logger.info("Handling incoming generic message from " + resourceName + ": " + msg);
+		
+		return true;
 	}
 
 	@Override
 	public boolean handleSensorMessage(ResourceNameEnum resourceName, SensorData data)
 	{
-		return false;
+		if (data == null) {
+			_Logger.warning("Sensor message is null. Ignoring.");
+			return false;
+		}
+		
+		_Logger.fine("Handling sensor message: " + data.getName());
+		
+		if (data.hasError()) {
+			_Logger.warning("Error flag set for SensorData instance.");
+		}
+		
+		String jsonData = DataUtil.getInstance().sensorDataToJson(data);
+		
+		_Logger.fine("JSON [SensorData] -> " + jsonData);
+		
+		this.handleUpstreamTransmission(resourceName, jsonData, ConfigConst.DEFAULT_QOS);
+		
+		return true;
 	}
 
 	@Override
 	public boolean handleSystemPerformanceMessage(ResourceNameEnum resourceName, SystemPerformanceData data)
 	{
-		return false;
+		if (data == null) {
+			_Logger.warning("System performance message is null. Ignoring.");
+			return false;
+		}
+		
+		_Logger.info("Handling system performance message: " + data.getName());
+		
+		if (data.hasError()) {
+			_Logger.warning("Error flag set for SystemPerformanceData instance.");
+		}
+		
+		return true;
 	}
 	
 	public void setActuatorDataListener(String name, IActuatorDataListener listener)
 	{
+		if (listener != null) {
+			this.actuatorDataListener = listener;
+		}
 	}
 	
 	public void startManager()
 	{
+		_Logger.info("Starting DeviceDataManager...");
+		
+		if (this.sysPerfMgr != null) {
+			this.sysPerfMgr.startManager();
+		}
 	}
 	
 	public void stopManager()
 	{
+		_Logger.info("Stopping DeviceDataManager...");
+		
+		if (this.sysPerfMgr != null) {
+			this.sysPerfMgr.stopManager();
+		}
 	}
 
 	
@@ -134,8 +225,41 @@ public class DeviceDataManager implements IDataMessageListener
 	 * instances that will be used in the {@link #startManager() and #stopManager()) methods.
 	 * 
 	 */
-	private void initConnections()
+	private void initManager()
 	{
+		this.enableSystemPerf =
+			ConfigUtil.getInstance().getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_SYSTEM_PERF_KEY);
+		
+		if (this.enableSystemPerf) {
+			this.sysPerfMgr = new SystemPerformanceManager();
+			this.sysPerfMgr.setDataMessageListener(this);
+		}
+		
+		if (this.enableMqttClient) {
+			_Logger.info("MQTT client enabled. Connection will be added in a later lab module.");
+		}
+		
+		if (this.enableCoapServer) {
+			_Logger.info("CoAP server enabled. Connection will be added in a later lab module.");
+		}
+		
+		if (this.enableCloudClient) {
+			_Logger.info("Cloud client enabled. Connection will be added in a later lab module.");
+		}
+		
+		if (this.enablePersistenceClient) {
+			_Logger.info("Persistence client enabled. Connection will be added in a later lab module.");
+		}
+	}
+	
+	private void handleIncomingDataAnalysis(ResourceNameEnum resourceName, ActuatorData data)
+	{
+		_Logger.info("Analyzing incoming actuator data from " + resourceName + ": " + data.getName());
+	}
+	
+	private void handleUpstreamTransmission(ResourceNameEnum resourceName, String jsonData, int qos)
+	{
+		_Logger.fine("Upstream transmission for " + resourceName + " (QoS " + qos + "): " + jsonData);
 	}
 	
 }
