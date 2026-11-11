@@ -250,21 +250,39 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	@Override
 	public void connectComplete(boolean reconnect, String serverURI)
 	{
+		_Logger.info("MQTT connection successful (is reconnect = " + reconnect + "). Broker: " + serverURI);
+
+		if (this.connListener != null) {
+			this.connListener.onConnect();
+		}
 	}
 
 	@Override
 	public void connectionLost(Throwable t)
 	{
+		_Logger.log(Level.WARNING, "Lost connection to MQTT broker: " + this.brokerAddr, t);
+
+		if (this.connListener != null) {
+			this.connListener.onDisconnect();
+		}
 	}
 
 	@Override
 	public void deliveryComplete(IMqttDeliveryToken token)
 	{
+		_Logger.info("Delivered MQTT message with ID: " + token.getMessageId());
 	}
 
 	@Override
 	public void messageArrived(String topic, MqttMessage msg) throws Exception
 	{
+		// NOTE: an exception thrown from here makes paho close the connection,
+		// so keep this callback free of anything that can throw
+		String payload = new String(msg.getPayload(), StandardCharsets.UTF_8);
+
+		_Logger.info(
+			"MQTT message received. Topic: " + topic + ", ID: " + msg.getId() +
+			", QoS: " + msg.getQos() + ", payload: " + payload);
 	}
 
 
