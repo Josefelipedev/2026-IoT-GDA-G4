@@ -42,7 +42,14 @@ public class DeviceDataManager implements IDataMessageListener
 	
 	private static final Logger _Logger =
 		Logger.getLogger(DeviceDataManager.class.getName());
-	
+
+	// the GDA listens to everything the CDA sends upstream
+	private static final ResourceNameEnum[] CDA_UPSTREAM_TOPICS = {
+		ResourceNameEnum.CDA_ACTUATOR_RESPONSE_RESOURCE,
+		ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE,
+		ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE
+	};
+
 	// private var's
 	
 	private boolean enableMqttClient = true;
@@ -202,18 +209,42 @@ public class DeviceDataManager implements IDataMessageListener
 	public void startManager()
 	{
 		_Logger.info("Starting DeviceDataManager...");
-		
+
+		// connect first, so the client is ready before any data starts flowing
+		if (this.mqttClient != null) {
+			if (this.mqttClient.connectClient()) {
+				for (ResourceNameEnum topic : CDA_UPSTREAM_TOPICS) {
+					this.mqttClient.subscribeToTopic(topic, ConfigConst.DEFAULT_QOS);
+				}
+
+				_Logger.info("MQTT client connection started.");
+			} else {
+				_Logger.severe("MQTT client did not connect. Not subscribing to CDA topics.");
+			}
+		}
+
 		if (this.sysPerfMgr != null) {
 			this.sysPerfMgr.startManager();
 		}
 	}
-	
+
 	public void stopManager()
 	{
 		_Logger.info("Stopping DeviceDataManager...");
-		
+
 		if (this.sysPerfMgr != null) {
 			this.sysPerfMgr.stopManager();
+		}
+
+		// unsubscribe while the connection is still open, then disconnect
+		if (this.mqttClient != null) {
+			for (ResourceNameEnum topic : CDA_UPSTREAM_TOPICS) {
+				this.mqttClient.unsubscribeFromTopic(topic);
+			}
+
+			if (this.mqttClient.disconnectClient()) {
+				_Logger.info("MQTT client connection stopped.");
+			}
 		}
 	}
 
@@ -236,7 +267,14 @@ public class DeviceDataManager implements IDataMessageListener
 		}
 		
 		if (this.enableMqttClient) {
-			_Logger.info("MQTT client enabled. Connection will be added in a later lab module.");
+			// the GDA's own client uses its location ID as a stable, unique MQTT client ID
+			String mqttClientID =
+				ConfigUtil.getInstance().getProperty(ConfigConst.GATEWAY_DEVICE, ConfigConst.DEVICE_LOCATION_ID_KEY);
+
+			this.mqttClient = new MqttClientConnector(mqttClientID);
+			this.mqttClient.setDataMessageListener(this);
+
+			_Logger.info("MQTT client enabled.");
 		}
 		
 		if (this.enableCoapServer) {
