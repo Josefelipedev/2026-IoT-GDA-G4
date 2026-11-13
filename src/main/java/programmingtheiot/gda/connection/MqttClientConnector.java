@@ -200,24 +200,105 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 	public boolean isConnected()
 	{
-		return false;
+		return (this.mqttClient != null && this.mqttClient.isConnected());
 	}
 
 	@Override
 	public boolean publishMessage(ResourceNameEnum topicName, String msg, int qos)
 	{
+		if (topicName == null) {
+			_Logger.warning("No topic specified. Ignoring publish.");
+			return false;
+		}
+
+		if (msg == null || msg.isEmpty()) {
+			_Logger.warning("No message specified. Ignoring publish to topic: " + topicName.getResourceName());
+			return false;
+		}
+
+		if (qos < 0 || qos > 2) {
+			qos = ConfigConst.DEFAULT_QOS;
+		}
+
+		if (! isConnected()) {
+			_Logger.warning("No connection to broker. Ignoring publish to topic: " + topicName.getResourceName());
+			return false;
+		}
+
+		try {
+			MqttMessage mqttMsg = new MqttMessage(msg.getBytes(StandardCharsets.UTF_8));
+			mqttMsg.setQos(qos);
+
+			_Logger.info("Publishing message to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
+
+			// the synchronous client blocks until the publish completes for the given QoS
+			this.mqttClient.publish(topicName.getResourceName(), mqttMsg);
+
+			return true;
+		} catch (MqttPersistenceException e) {
+			_Logger.log(Level.SEVERE, "Failed to store MQTT message for topic: " + topicName.getResourceName(), e);
+		} catch (MqttException e) {
+			_Logger.log(Level.SEVERE, "Failed to publish MQTT message to topic: " + topicName.getResourceName(), e);
+		}
+
 		return false;
 	}
 
 	@Override
 	public boolean subscribeToTopic(ResourceNameEnum topicName, int qos)
 	{
+		if (topicName == null) {
+			_Logger.warning("No topic specified. Ignoring subscribe.");
+			return false;
+		}
+
+		if (qos < 0 || qos > 2) {
+			qos = ConfigConst.DEFAULT_QOS;
+		}
+
+		if (! isConnected()) {
+			_Logger.warning("No connection to broker. Ignoring subscribe to topic: " + topicName.getResourceName());
+			return false;
+		}
+
+		try {
+			_Logger.info("Subscribing to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
+
+			// incoming messages on this topic are passed to messageArrived();
+			// paho throws an MqttException if the broker rejects the subscription
+			this.mqttClient.subscribe(topicName.getResourceName(), qos);
+
+			return true;
+		} catch (MqttException e) {
+			_Logger.log(Level.SEVERE, "Failed to subscribe to topic: " + topicName.getResourceName(), e);
+		}
+
 		return false;
 	}
 
 	@Override
 	public boolean unsubscribeFromTopic(ResourceNameEnum topicName)
 	{
+		if (topicName == null) {
+			_Logger.warning("No topic specified. Ignoring unsubscribe.");
+			return false;
+		}
+
+		if (! isConnected()) {
+			_Logger.warning("No connection to broker. Ignoring unsubscribe from topic: " + topicName.getResourceName());
+			return false;
+		}
+
+		try {
+			_Logger.info("Unsubscribing from topic: " + topicName.getResourceName());
+
+			this.mqttClient.unsubscribe(topicName.getResourceName());
+
+			return true;
+		} catch (MqttException e) {
+			_Logger.log(Level.SEVERE, "Failed to unsubscribe from topic: " + topicName.getResourceName(), e);
+		}
+
 		return false;
 	}
 
