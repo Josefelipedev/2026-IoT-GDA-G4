@@ -199,10 +199,22 @@ public class DeviceDataManager implements IDataMessageListener
 		return true;
 	}
 	
+	/**
+	 * Stores the listener that delivers actuator commands to the CDA. With the
+	 * CoAP server enabled, this is the observable ActuatorCmd resource handler,
+	 * registered by CoapServerGateway when it creates its resources.
+	 *
+	 * @param name The name of the listener (e.g. its resource name). Not used yet:
+	 * a single listener is kept, but several could be kept in a map by name.
+	 * @param listener The listener to store. Ignored if null.
+	 */
+	@Override
 	public void setActuatorDataListener(String name, IActuatorDataListener listener)
 	{
 		if (listener != null) {
 			this.actuatorDataListener = listener;
+
+			_Logger.info("Actuator data listener set: " + name);
 		}
 	}
 	
@@ -286,6 +298,8 @@ public class DeviceDataManager implements IDataMessageListener
 		}
 		
 		if (this.enableCoapServer) {
+			// NOTE: the gateway registers its actuator command handler with this
+			// manager through setActuatorDataListener() while it is being created
 			this.coapServer = new CoapServerGateway(this);
 
 			_Logger.info("CoAP server enabled.");

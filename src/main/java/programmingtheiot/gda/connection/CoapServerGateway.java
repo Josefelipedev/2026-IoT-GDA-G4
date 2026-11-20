@@ -11,9 +11,11 @@
 
 package programmingtheiot.gda.connection;
 
+import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.eclipse.californium.core.CoapResource;
 import org.eclipse.californium.core.CoapServer;
 import org.eclipse.californium.core.config.CoapConfig;
 import org.eclipse.californium.core.network.Endpoint;
@@ -25,10 +27,15 @@ import org.eclipse.californium.elements.config.UdpConfig;
 import programmingtheiot.common.ConfigConst;
 import programmingtheiot.common.ConfigUtil;
 import programmingtheiot.common.IDataMessageListener;
+import programmingtheiot.common.ResourceNameEnum;
+import programmingtheiot.gda.connection.handlers.GetActuatorCommandResourceHandler;
+import programmingtheiot.gda.connection.handlers.UpdateSystemPerformanceResourceHandler;
+import programmingtheiot.gda.connection.handlers.UpdateTelemetryResourceHandler;
 
 /**
  * CoAP server for the GDA, acting as an adapter to the Eclipse Californium
- * CoapServer.
+ * CoapServer. It hosts the resources the CDA uses under PIOT/ConstrainedDevice:
+ * PUT of SensorMsg and SystemPerfMsg, and GET/OBSERVE of ActuatorCmd.
  *
  */
 public class CoapServerGateway
@@ -54,6 +61,10 @@ public class CoapServerGateway
 
 	private int port = ConfigConst.DEFAULT_COAP_PORT;
 
+	private GetActuatorCommandResourceHandler      getActuatorCmdHandler  = null;
+	private UpdateTelemetryResourceHandler         updateTelemetryHandler = null;
+	private UpdateSystemPerformanceResourceHandler updateSysPerfHandler   = null;
+
 
 	// constructors
 
@@ -61,7 +72,8 @@ public class CoapServerGateway
 	 * Constructor.
 	 *
 	 * @param dataMsgListener The callback (usually the DeviceDataManager) that
-	 * receives the data the CDA sends.
+	 * receives the data the CDA sends, and that is given the actuator command
+	 * handler so it can push commands to the CDA.
 	 */
 	public CoapServerGateway(IDataMessageListener dataMsgListener)
 	{
@@ -80,7 +92,61 @@ public class CoapServerGateway
 	// public methods
 
 	/**
-	 * Sets the callback that receives the data the CDA sends.
+	 * Adds a resource handler to the server, creating its parent resources
+	 * (e.g. 'PIOT' and 'ConstrainedDevice') if they do not exist yet.
+	 *
+	 * @param resourceType The name of the resource, split by '/' into the tree.
+	 * @param endName An optional extra level appended to the name; ignored if
+	 * null or blank. Clients must know it too, or the resource is not found.
+	 * @param resource The handler to place at the end of the chain.
+	 */
+	public void addResource(ResourceNameEnum resourceType, String endName, Resource resource)
+	{
+		if (this.coapServer == null) {
+			_Logger.warning("CoAP server is not initialized. Ignoring resource: " + resourceType);
+			return;
+		}
+
+		if (resourceType != null && resource != null) {
+			createAndAddResourceChain(resourceType, endName, resource);
+		} else {
+			_Logger.warning("Resource name or handler is null. Ignoring.");
+		}
+	}
+
+	/**
+	 * Checks if the server hosts a resource with the given full name.
+	 *
+	 * @param name The full resource name (e.g. 'PIOT/ConstrainedDevice/SensorMsg'),
+	 * with or without a leading '/'.
+	 * @return boolean True if every level of the name exists in the resource tree.
+	 */
+	public boolean hasResource(String name)
+	{
+		if (this.coapServer == null || name == null || name.isBlank()) {
+			return false;
+		}
+
+		Resource resource = this.coapServer.getRoot();
+
+		for (String segment : name.split("/")) {
+			if (segment.isEmpty()) {
+				continue;
+			}
+
+			resource = resource.getChild(segment);
+
+			if (resource == null) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Sets the callback that receives the data the CDA sends, and hands it
+	 * the actuator command handler.
 	 *
 	 * @param listener The listener to set. Ignored if null.
 	 */
@@ -88,6 +154,9 @@ public class CoapServerGateway
 	{
 		if (listener != null) {
 			this.dataMsgListener = listener;
+
+			// the handlers already exist, so they need the new listener too
+			registerDataMessageListener();
 		}
 	}
 
@@ -137,6 +206,73 @@ public class CoapServerGateway
 
 	// private methods
 
+	/**
+	 * Builds the resource tree for the given name: walks it from the server's
+	 * root, reuses every parent that already exists, creates the missing ones
+	 * as plain CoapResource nodes, and adds the handler as the leaf.
+	 *
+	 * e.g. PIOT -> ConstrainedDevice -> SensorMsg (UpdateTelemetryResourceHandler)
+	 *
+	 */
+	private void createAndAddResourceChain(ResourceNameEnum resourceType, String endName, Resource resource)
+	{
+		List<String> names = resourceType.getResourceNameChain();
+
+		if (endName != null && ! endName.isBlank()) {
+			names.add(endName.trim());
+		}
+
+		String fullName = String.join("/", names);
+
+		_Logger.info("Adding server resource handler chain: " + fullName);
+
+		Resource parent    = this.coapServer.getRoot();
+		int      lastIndex = names.size() - 1;
+
+		for (int i = 0; i < lastIndex; i++) {
+			Resource child = parent.getChild(names.get(i));
+
+			if (child == null) {
+				child = new CoapResource(names.get(i));
+				parent.add(child);
+			}
+
+			parent = child;
+		}
+
+		// the leaf's name must match the last level of the name; otherwise
+		// a request for the full path ends in 4.04 (Not Found)
+		resource.setName(names.get(lastIndex));
+
+		if (parent.getChild(resource.getName()) != null) {
+			_Logger.warning("Replacing existing resource handler: " + fullName);
+		}
+
+		parent.add(resource);
+	}
+
+	/**
+	 * Creates the resource handlers the CDA needs and adds them to the server.
+	 *
+	 */
+	private void initDefaultResources()
+	{
+		this.getActuatorCmdHandler =
+			new GetActuatorCommandResourceHandler(ResourceNameEnum.CDA_ACTUATOR_CMD_RESOURCE);
+
+		this.updateTelemetryHandler =
+			new UpdateTelemetryResourceHandler(ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE);
+
+		this.updateSysPerfHandler =
+			new UpdateSystemPerformanceResourceHandler(ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE);
+
+		registerDataMessageListener();
+
+		addResource(ResourceNameEnum.CDA_ACTUATOR_CMD_RESOURCE, null, this.getActuatorCmdHandler);
+		addResource(ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE, null, this.updateTelemetryHandler);
+		addResource(ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE, null, this.updateSysPerfHandler);
+	}
+
 	private void initServer()
 	{
 		try {
@@ -149,10 +285,31 @@ public class CoapServerGateway
 			for (Endpoint endpoint : this.coapServer.getEndpoints()) {
 				endpoint.addInterceptor(new MessageTracer());
 			}
+
+			initDefaultResources();
 		} catch (Exception e) {
 			_Logger.log(Level.SEVERE, "Failed to initialize CoAP server.", e);
 
 			this.coapServer = null;
 		}
+	}
+
+	/**
+	 * Gives the current listener to the update handlers, and registers the
+	 * actuator command handler with it (so the DeviceDataManager can send
+	 * commands to the CDA through this resource).
+	 *
+	 */
+	private void registerDataMessageListener()
+	{
+		if (this.dataMsgListener == null || this.getActuatorCmdHandler == null) {
+			return;
+		}
+
+		this.updateTelemetryHandler.setDataMessageListener(this.dataMsgListener);
+		this.updateSysPerfHandler.setDataMessageListener(this.dataMsgListener);
+
+		this.dataMsgListener.setActuatorDataListener(
+			ResourceNameEnum.CDA_ACTUATOR_CMD_RESOURCE.getResourceName(), this.getActuatorCmdHandler);
 	}
 }
