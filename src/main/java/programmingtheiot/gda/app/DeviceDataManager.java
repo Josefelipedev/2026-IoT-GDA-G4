@@ -223,6 +223,10 @@ public class DeviceDataManager implements IDataMessageListener
 			}
 		}
 
+		if (this.coapServer != null && ! this.coapServer.startServer()) {
+			_Logger.severe("CoAP server did not start. The CDA cannot reach the GDA over CoAP.");
+		}
+
 		if (this.sysPerfMgr != null) {
 			this.sysPerfMgr.startManager();
 		}
@@ -245,6 +249,10 @@ public class DeviceDataManager implements IDataMessageListener
 			if (this.mqttClient.disconnectClient()) {
 				_Logger.info("MQTT client connection stopped.");
 			}
+		}
+
+		if (this.coapServer != null) {
+			this.coapServer.stopServer();
 		}
 	}
 
@@ -278,7 +286,9 @@ public class DeviceDataManager implements IDataMessageListener
 		}
 		
 		if (this.enableCoapServer) {
-			_Logger.info("CoAP server enabled. Connection will be added in a later lab module.");
+			this.coapServer = new CoapServerGateway(this);
+
+			_Logger.info("CoAP server enabled.");
 		}
 		
 		if (this.enableCloudClient) {
