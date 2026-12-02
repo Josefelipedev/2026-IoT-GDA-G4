@@ -199,10 +199,22 @@ public class DeviceDataManager implements IDataMessageListener
 		return true;
 	}
 	
+	/**
+	 * Stores the listener that delivers actuator commands to the CDA. With the
+	 * CoAP server enabled, this is the observable ActuatorCmd resource handler,
+	 * registered by CoapServerGateway when it creates its resources.
+	 *
+	 * @param name The name of the listener (e.g. its resource name). Not used yet:
+	 * a single listener is kept, but several could be kept in a map by name.
+	 * @param listener The listener to store. Ignored if null.
+	 */
+	@Override
 	public void setActuatorDataListener(String name, IActuatorDataListener listener)
 	{
 		if (listener != null) {
 			this.actuatorDataListener = listener;
+
+			_Logger.info("Actuator data listener set: " + name);
 		}
 	}
 	
@@ -221,6 +233,10 @@ public class DeviceDataManager implements IDataMessageListener
 			} else {
 				_Logger.severe("MQTT client did not connect. Not subscribing to CDA topics.");
 			}
+		}
+
+		if (this.coapServer != null && ! this.coapServer.startServer()) {
+			_Logger.severe("CoAP server did not start. The CDA cannot reach the GDA over CoAP.");
 		}
 
 		if (this.sysPerfMgr != null) {
@@ -245,6 +261,10 @@ public class DeviceDataManager implements IDataMessageListener
 			if (this.mqttClient.disconnectClient()) {
 				_Logger.info("MQTT client connection stopped.");
 			}
+		}
+
+		if (this.coapServer != null) {
+			this.coapServer.stopServer();
 		}
 	}
 
@@ -278,7 +298,11 @@ public class DeviceDataManager implements IDataMessageListener
 		}
 		
 		if (this.enableCoapServer) {
-			_Logger.info("CoAP server enabled. Connection will be added in a later lab module.");
+			// NOTE: the gateway registers its actuator command handler with this
+			// manager through setActuatorDataListener() while it is being created
+			this.coapServer = new CoapServerGateway(this);
+
+			_Logger.info("CoAP server enabled.");
 		}
 		
 		if (this.enableCloudClient) {

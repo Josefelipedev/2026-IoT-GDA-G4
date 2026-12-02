@@ -61,6 +61,16 @@
 			<artifactId>scandium</artifactId>
 			<version>3.14.0</version>
 		</dependency>
+		<!--
+			NOTE: Californium logs through SLF4J; this binding sends its
+			messages (including MessageTracer's) to java.util.logging.
+			Keep the version in line with the slf4j-api Californium uses.
+		-->
+		<dependency>
+			<groupId>org.slf4j</groupId>
+			<artifactId>slf4j-jdk14</artifactId>
+			<version>1.7.36</version>
+		</dependency>
 		
 		<!--
 			NOTE: These dependencies are optional for use
