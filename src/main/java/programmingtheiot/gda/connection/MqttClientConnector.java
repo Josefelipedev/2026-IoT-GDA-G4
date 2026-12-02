@@ -11,18 +11,20 @@
 
 package programmingtheiot.gda.connection;
 
-import java.util.Properties;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.Properties;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import javax.net.ssl.SSLSocketFactory;
+
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
+import org.eclipse.paho.client.mqttv3.MqttAsyncClient;
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended;
-import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
-import org.eclipse.paho.client.mqttv3.MqttPersistenceException;
 import org.eclipse.paho.client.mqttv3.MqttSecurityException;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
@@ -30,10 +32,12 @@ import programmingtheiot.common.ConfigConst;
 import programmingtheiot.common.ConfigUtil;
 import programmingtheiot.common.IDataMessageListener;
 import programmingtheiot.common.ResourceNameEnum;
+import programmingtheiot.common.SimpleCertManagementUtil;
 
 /**
  * MQTT pub/sub client for the GDA, acting as an adapter to the
- * synchronous Eclipse Paho Java client (MqttClient).
+ * asynchronous Eclipse Paho Java client (MqttAsyncClient), so the GDA can
+ * receive CDA messages while it publishes actuator commands.
  *
  */
 public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
@@ -43,22 +47,30 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	private static final Logger _Logger =
 		Logger.getLogger(MqttClientConnector.class.getName());
 
+	// how long connect / disconnect wait for the broker before giving up
+	private static final long CONNECTION_TIMEOUT_MILLIS = 10000L;
+
 	// params
 
-	private boolean useAsyncClient = false;
-
-	private MqttClient           mqttClient      = null;
+	private MqttAsyncClient      mqttClient      = null;
 	private MqttConnectOptions   connOpts        = null;
 	private MemoryPersistence    persistence     = null;
 	private IDataMessageListener dataMsgListener = null;
 	private IConnectionListener  connListener    = null;
 
-	private String  clientID        = null;
-	private String  brokerAddr      = null;
-	private String  host            = ConfigConst.DEFAULT_HOST;
-	private String  protocol        = ConfigConst.DEFAULT_MQTT_PROTOCOL;
-	private int     port            = ConfigConst.DEFAULT_MQTT_PORT;
-	private int     brokerKeepAlive = ConfigConst.DEFAULT_KEEP_ALIVE;
+	private String  clientID          = null;
+	private String  brokerAddr        = null;
+	private String  host              = ConfigConst.DEFAULT_HOST;
+	private String  protocol          = ConfigConst.DEFAULT_MQTT_PROTOCOL;
+	private int     port              = ConfigConst.DEFAULT_MQTT_PORT;
+	private int     brokerKeepAlive   = ConfigConst.DEFAULT_KEEP_ALIVE;
+	private String  pemFileName       = null;
+	private boolean enableEncryption  = false;
+	private boolean useCleanSession   = false;
+	private boolean enableAutoReconnect = true;
+
+	// maintained by the connection callbacks
+	private volatile boolean isConnected = false;
 
 	// constructors
 
@@ -84,58 +96,19 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	{
 		super();
 
-		ConfigUtil configUtil = ConfigUtil.getInstance();
-
-		this.host =
-			configUtil.getProperty(
-				ConfigConst.MQTT_GATEWAY_SERVICE, ConfigConst.HOST_KEY, ConfigConst.DEFAULT_HOST);
-
-		this.port =
-			configUtil.getInteger(
-				ConfigConst.MQTT_GATEWAY_SERVICE, ConfigConst.PORT_KEY, ConfigConst.DEFAULT_MQTT_PORT);
-
-		this.brokerKeepAlive =
-			configUtil.getInteger(
-				ConfigConst.MQTT_GATEWAY_SERVICE, ConfigConst.KEEP_ALIVE_KEY, ConfigConst.DEFAULT_KEEP_ALIVE);
-
-		// MqttAsyncClient is needed once the GDA has to handle incoming and outgoing
-		// messages at the same time; this lab module (and its tests) use MqttClient
-		this.useAsyncClient =
-			configUtil.getBoolean(
-				ConfigConst.MQTT_GATEWAY_SERVICE, ConfigConst.USE_ASYNC_CLIENT_KEY);
-
-		if (this.useAsyncClient) {
-			_Logger.warning("Async MQTT client is not implemented yet. Using synchronous MqttClient.");
-		}
-
 		// NOTE: the paho Java client requires a client ID; a caller that needs a
 		// stable identity, such as DeviceDataManager, passes one
 		boolean hasStableClientID = (clientID != null && ! clientID.isBlank());
 
-		this.clientID = (hasStableClientID ? clientID : MqttClient.generateClientId());
-
-		// these are specific to the MQTT connection which will be used during connect
-		this.persistence = new MemoryPersistence();
-		this.connOpts    = new MqttConnectOptions();
-
-		this.connOpts.setKeepAliveInterval(this.brokerKeepAlive);
+		this.clientID = (hasStableClientID ? clientID : MqttAsyncClient.generateClientId());
 
 		// NOTE: with a stable client ID, a persistent session (clean session
 		// 'false') lets the broker keep this client's subscriptions across a
 		// reconnect; a generated ID changes on every run, so its session would
 		// only be left behind on the broker, and clean session must be 'true'
-		this.connOpts.setCleanSession(! hasStableClientID);
+		this.useCleanSession = ! hasStableClientID;
 
-		// NOTE: auto-reconnect can be a useful connection recovery feature
-		this.connOpts.setAutomaticReconnect(true);
-
-		// NOTE: URL does not have a protocol handler for "tcp",
-		// so we need to construct the URL manually
-		this.brokerAddr = this.protocol + "://" + this.host + ":" + this.port;
-
-		_Logger.info("MQTT client ID:   " + this.clientID);
-		_Logger.info("MQTT broker:      " + this.brokerAddr);
-		_Logger.info("MQTT keep alive:  " + this.brokerKeepAlive);
+		initClientParameters(ConfigConst.MQTT_GATEWAY_SERVICE);
 	}
 
 
@@ -146,17 +119,22 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	{
 		try {
 			if (this.mqttClient == null) {
-				this.mqttClient = new MqttClient(this.brokerAddr, this.clientID, this.persistence);
+				this.mqttClient = new MqttAsyncClient(this.brokerAddr, this.clientID, this.persistence);
 				this.mqttClient.setCallback(this);
 			}
 
 			if (! this.mqttClient.isConnected()) {
 				_Logger.info("MQTT client connecting to broker: " + this.brokerAddr);
 
-				// blocks until the broker's CONNACK arrives (or the connection fails)
-				this.mqttClient.connect(this.connOpts);
+				// wait for the broker's CONNACK, so callers can publish right away;
+				// connectComplete() runs once the connection is up
+				this.mqttClient.connect(this.connOpts).waitForCompletion(CONNECTION_TIMEOUT_MILLIS);
 
-				return true;
+				// connectComplete() runs on paho's callback thread and may not have
+				// run yet, so set the flag here too
+				this.isConnected = this.mqttClient.isConnected();
+
+				return this.isConnected;
 			} else {
 				_Logger.warning("MQTT client already connected to broker: " + this.brokerAddr);
 			}
@@ -177,7 +155,8 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 				if (this.mqttClient.isConnected()) {
 					_Logger.info("Disconnecting MQTT client from broker: " + this.brokerAddr);
 
-					this.mqttClient.disconnect();
+					this.mqttClient.disconnect().waitForCompletion(CONNECTION_TIMEOUT_MILLIS);
+					this.isConnected = false;
 
 					// connectionLost() is not called for a requested disconnect
 					if (this.connListener != null) {
@@ -200,7 +179,7 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 	public boolean isConnected()
 	{
-		return (this.mqttClient != null && this.mqttClient.isConnected());
+		return (this.mqttClient != null && this.isConnected && this.mqttClient.isConnected());
 	}
 
 	@Override
@@ -229,14 +208,12 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 			MqttMessage mqttMsg = new MqttMessage(msg.getBytes(StandardCharsets.UTF_8));
 			mqttMsg.setQos(qos);
 
-			_Logger.info("Publishing message to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
+			_Logger.fine("Publishing message to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
 
-			// the synchronous client blocks until the publish completes for the given QoS
+			// the async client returns at once; deliveryComplete() runs when the QoS handshake finishes
 			this.mqttClient.publish(topicName.getResourceName(), mqttMsg);
 
 			return true;
-		} catch (MqttPersistenceException e) {
-			_Logger.log(Level.SEVERE, "Failed to store MQTT message for topic: " + topicName.getResourceName(), e);
 		} catch (MqttException e) {
 			_Logger.log(Level.SEVERE, "Failed to publish MQTT message to topic: " + topicName.getResourceName(), e);
 		}
@@ -264,9 +241,8 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 		try {
 			_Logger.info("Subscribing to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
 
-			// incoming messages on this topic are passed to messageArrived();
-			// paho throws an MqttException if the broker rejects the subscription
-			this.mqttClient.subscribe(topicName.getResourceName(), qos);
+			// incoming messages on this topic are passed to messageArrived()
+			this.mqttClient.subscribe(topicName.getResourceName(), qos).waitForCompletion(CONNECTION_TIMEOUT_MILLIS);
 
 			return true;
 		} catch (MqttException e) {
@@ -292,7 +268,7 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 		try {
 			_Logger.info("Unsubscribing from topic: " + topicName.getResourceName());
 
-			this.mqttClient.unsubscribe(topicName.getResourceName());
+			this.mqttClient.unsubscribe(topicName.getResourceName()).waitForCompletion(CONNECTION_TIMEOUT_MILLIS);
 
 			return true;
 		} catch (MqttException e) {
@@ -331,6 +307,8 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	@Override
 	public void connectComplete(boolean reconnect, String serverURI)
 	{
+		this.isConnected = true;
+
 		_Logger.info("MQTT connection successful (is reconnect = " + reconnect + "). Broker: " + serverURI);
 
 		if (this.connListener != null) {
@@ -341,6 +319,8 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	@Override
 	public void connectionLost(Throwable t)
 	{
+		this.isConnected = false;
+
 		_Logger.log(Level.WARNING, "Lost connection to MQTT broker: " + this.brokerAddr, t);
 
 		if (this.connListener != null) {
@@ -351,7 +331,7 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	@Override
 	public void deliveryComplete(IMqttDeliveryToken token)
 	{
-		_Logger.info("Delivered MQTT message with ID: " + token.getMessageId());
+		_Logger.fine("Delivered MQTT message with ID: " + token.getMessageId());
 	}
 
 	@Override
@@ -377,7 +357,56 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	 */
 	private void initClientParameters(String configSectionName)
 	{
-		// TODO: implement this
+		ConfigUtil configUtil = ConfigUtil.getInstance();
+
+		this.host =
+			configUtil.getProperty(
+				configSectionName, ConfigConst.HOST_KEY, ConfigConst.DEFAULT_HOST);
+
+		this.port =
+			configUtil.getInteger(
+				configSectionName, ConfigConst.PORT_KEY, ConfigConst.DEFAULT_MQTT_PORT);
+
+		this.brokerKeepAlive =
+			configUtil.getInteger(
+				configSectionName, ConfigConst.KEEP_ALIVE_KEY, ConfigConst.DEFAULT_KEEP_ALIVE);
+
+		this.enableEncryption =
+			configUtil.getBoolean(
+				configSectionName, ConfigConst.ENABLE_CRYPT_KEY);
+
+		this.pemFileName =
+			configUtil.getProperty(
+				configSectionName, ConfigConst.CERT_FILE_KEY);
+
+		// these are specific to the MQTT connection which will be used during connect
+		this.persistence = new MemoryPersistence();
+		this.connOpts    = new MqttConnectOptions();
+
+		this.connOpts.setKeepAliveInterval(this.brokerKeepAlive);
+		this.connOpts.setCleanSession(this.useCleanSession);
+
+		// NOTE: auto-reconnect can be a useful connection recovery feature
+		this.connOpts.setAutomaticReconnect(this.enableAutoReconnect);
+
+		// credentials are optional: only used when the broker requires them
+		if (configUtil.getBoolean(configSectionName, ConfigConst.ENABLE_AUTH_KEY)) {
+			initCredentialConnectionParameters(configSectionName);
+		}
+
+		// switches to the secure protocol and port, or keeps the plain ones on failure
+		if (this.enableEncryption) {
+			initSecureConnectionParameters(configSectionName);
+		}
+
+		// NOTE: URL does not have a protocol handler for "tcp",
+		// so we need to construct the URL manually
+		this.brokerAddr = this.protocol + "://" + this.host + ":" + this.port;
+
+		_Logger.info("MQTT client ID:   " + this.clientID);
+		_Logger.info("MQTT broker:      " + this.brokerAddr);
+		_Logger.info("MQTT keep alive:  " + this.brokerKeepAlive);
+		_Logger.info("MQTT TLS enabled: " + this.enableEncryption);
 	}
 
 	/**
@@ -388,7 +417,33 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	 */
 	private void initCredentialConnectionParameters(String configSectionName)
 	{
-		// TODO: implement this
+		ConfigUtil configUtil = ConfigUtil.getInstance();
+
+		try {
+			_Logger.info("Checking if credentials file exists and is loadable...");
+
+			Properties props = configUtil.getCredentials(configSectionName);
+
+			if (props == null) {
+				_Logger.warning("No credentials loaded for section: " + configSectionName + ". Connecting without them.");
+				return;
+			}
+
+			String userName = props.getProperty(ConfigConst.USER_NAME_TOKEN_KEY, "");
+			String password = props.getProperty(ConfigConst.USER_AUTH_TOKEN_KEY, "");
+
+			if (userName.isEmpty()) {
+				_Logger.warning("Credentials file has no user name. Connecting without credentials.");
+				return;
+			}
+
+			this.connOpts.setUserName(userName);
+			this.connOpts.setPassword(password.toCharArray());
+
+			_Logger.info("Credentials now set.");
+		} catch (Exception e) {
+			_Logger.log(Level.WARNING, "Credential file non-existent or invalid. Disabling auth requirement.", e);
+		}
 	}
 
 	/**
@@ -399,6 +454,36 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	 */
 	private void initSecureConnectionParameters(String configSectionName)
 	{
-		// TODO: implement this
+		ConfigUtil configUtil = ConfigUtil.getInstance();
+
+		try {
+			_Logger.info("Configuring TLS...");
+
+			if (this.pemFileName == null || ! new File(this.pemFileName).isFile()) {
+				throw new IllegalStateException("CA certificate file not found: " + this.pemFileName);
+			}
+
+			SSLSocketFactory sslFactory =
+				SimpleCertManagementUtil.getInstance().loadCertificate(this.pemFileName);
+
+			if (sslFactory == null) {
+				throw new IllegalStateException("Failed to load CA certificate: " + this.pemFileName);
+			}
+
+			this.connOpts.setSocketFactory(sslFactory);
+
+			// override current config parameters
+			this.port =
+				configUtil.getInteger(
+					configSectionName, ConfigConst.SECURE_PORT_KEY, ConfigConst.DEFAULT_MQTT_SECURE_PORT);
+
+			this.protocol = ConfigConst.DEFAULT_MQTT_SECURE_PROTOCOL;
+
+			_Logger.info("TLS enabled.");
+		} catch (Exception e) {
+			_Logger.log(Level.SEVERE, "TLS setup failed. Using plain connection on port " + this.port + ".", e);
+
+			this.enableEncryption = false;
+		}
 	}
 }
