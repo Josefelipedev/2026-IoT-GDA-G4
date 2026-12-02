@@ -20,6 +20,7 @@ import java.util.logging.Logger;
 import javax.net.ssl.SSLSocketFactory;
 
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
+import org.eclipse.paho.client.mqttv3.IMqttMessageListener;
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient;
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
@@ -34,6 +35,11 @@ import programmingtheiot.common.IDataMessageListener;
 import programmingtheiot.common.ResourceNameEnum;
 import programmingtheiot.common.SimpleCertManagementUtil;
 
+import programmingtheiot.data.ActuatorData;
+import programmingtheiot.data.DataUtil;
+import programmingtheiot.data.SensorData;
+import programmingtheiot.data.SystemPerformanceData;
+
 /**
  * MQTT pub/sub client for the GDA, acting as an adapter to the
  * asynchronous Eclipse Paho Java client (MqttAsyncClient), so the GDA can
@@ -46,6 +52,9 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 	private static final Logger _Logger =
 		Logger.getLogger(MqttClientConnector.class.getName());
+
+	// QoS for the CDA topics the GDA subscribes to as soon as it connects
+	private static final int CDA_SUBSCRIPTION_QOS = 1;
 
 	// how long connect / disconnect wait for the broker before giving up
 	private static final long CONNECTION_TIMEOUT_MILLIS = 10000L;
@@ -311,6 +320,23 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 		_Logger.info("MQTT connection successful (is reconnect = " + reconnect + "). Broker: " + serverURI);
 
+		// subscribe here, so a reconnect subscribes again; each topic gets its own
+		// listener, which converts the payload and passes it to the data message listener
+		//
+		// NOTE: this runs on paho's callback thread, so don't wait on the tokens here:
+		// paho can't complete them while its callback thread is blocked
+		subscribeToCdaTopic(
+			ResourceNameEnum.CDA_ACTUATOR_RESPONSE_RESOURCE,
+			new ActuatorResponseMessageListener(ResourceNameEnum.CDA_ACTUATOR_RESPONSE_RESOURCE));
+
+		subscribeToCdaTopic(
+			ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE,
+			new SensorDataMessageListener(ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE));
+
+		subscribeToCdaTopic(
+			ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE,
+			new SystemPerformanceDataMessageListener(ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE));
+
 		if (this.connListener != null) {
 			this.connListener.onConnect();
 		}
@@ -348,6 +374,24 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 
 	// private methods
+
+	/**
+	 * Subscribes to a CDA topic with a dedicated message listener, without
+	 * waiting for the broker's SUBACK.
+	 *
+	 * @param resource The CDA topic.
+	 * @param listener The listener for messages on that topic.
+	 */
+	private void subscribeToCdaTopic(ResourceNameEnum resource, IMqttMessageListener listener)
+	{
+		try {
+			_Logger.info("Subscribing to CDA topic: " + resource.getResourceName() + " (QoS " + CDA_SUBSCRIPTION_QOS + ")");
+
+			this.mqttClient.subscribe(resource.getResourceName(), CDA_SUBSCRIPTION_QOS, listener);
+		} catch (MqttException e) {
+			_Logger.log(Level.WARNING, "Failed to subscribe to CDA topic: " + resource.getResourceName(), e);
+		}
+	}
 
 	/**
 	 * Called by the constructor to set the MQTT client parameters to be used for the connection.
@@ -484,6 +528,94 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 			_Logger.log(Level.SEVERE, "TLS setup failed. Using plain connection on port " + this.port + ".", e);
 
 			this.enableEncryption = false;
+		}
+	}
+
+	// inner classes
+
+	/**
+	 * Base listener for one CDA topic. Subclasses convert the JSON payload and
+	 * call the matching {@link IDataMessageListener} callback.
+	 * <p>
+	 * NOTE: an exception thrown from messageArrived() makes paho close the
+	 * connection, so every failure is caught and logged here.
+	 */
+	private abstract class CdaMessageListener implements IMqttMessageListener
+	{
+		protected final ResourceNameEnum resource;
+
+		CdaMessageListener(ResourceNameEnum resource)
+		{
+			this.resource = resource;
+		}
+
+		@Override
+		public void messageArrived(String topic, MqttMessage message)
+		{
+			if (dataMsgListener == null) {
+				_Logger.warning("No data message listener set. Dropping message from topic: " + topic);
+				return;
+			}
+
+			try {
+				String jsonData = new String(message.getPayload(), StandardCharsets.UTF_8);
+
+				_Logger.fine("Received message on topic " + topic + ": " + jsonData);
+
+				handleMessage(jsonData);
+			} catch (Exception e) {
+				_Logger.log(Level.WARNING, "Failed to process message from topic: " + topic, e);
+			}
+		}
+
+		protected abstract void handleMessage(String jsonData);
+	}
+
+	private class ActuatorResponseMessageListener extends CdaMessageListener
+	{
+		ActuatorResponseMessageListener(ResourceNameEnum resource)
+		{
+			super(resource);
+		}
+
+		@Override
+		protected void handleMessage(String jsonData)
+		{
+			ActuatorData data = DataUtil.getInstance().jsonToActuatorData(jsonData);
+
+			dataMsgListener.handleActuatorCommandResponse(this.resource, data);
+		}
+	}
+
+	private class SensorDataMessageListener extends CdaMessageListener
+	{
+		SensorDataMessageListener(ResourceNameEnum resource)
+		{
+			super(resource);
+		}
+
+		@Override
+		protected void handleMessage(String jsonData)
+		{
+			SensorData data = DataUtil.getInstance().jsonToSensorData(jsonData);
+
+			dataMsgListener.handleSensorMessage(this.resource, data);
+		}
+	}
+
+	private class SystemPerformanceDataMessageListener extends CdaMessageListener
+	{
+		SystemPerformanceDataMessageListener(ResourceNameEnum resource)
+		{
+			super(resource);
+		}
+
+		@Override
+		protected void handleMessage(String jsonData)
+		{
+			SystemPerformanceData data = DataUtil.getInstance().jsonToSystemPerformanceData(jsonData);
+
+			dataMsgListener.handleSystemPerformanceMessage(this.resource, data);
 		}
 	}
 }

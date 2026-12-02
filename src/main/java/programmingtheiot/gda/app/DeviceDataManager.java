@@ -43,13 +43,6 @@ public class DeviceDataManager implements IDataMessageListener
 	private static final Logger _Logger =
 		Logger.getLogger(DeviceDataManager.class.getName());
 
-	// the GDA listens to everything the CDA sends upstream
-	private static final ResourceNameEnum[] CDA_UPSTREAM_TOPICS = {
-		ResourceNameEnum.CDA_ACTUATOR_RESPONSE_RESOURCE,
-		ResourceNameEnum.CDA_SENSOR_MSG_RESOURCE,
-		ResourceNameEnum.CDA_SYSTEM_PERF_MSG_RESOURCE
-	};
-
 	// private var's
 	
 	private boolean enableMqttClient = true;
@@ -222,16 +215,13 @@ public class DeviceDataManager implements IDataMessageListener
 	{
 		_Logger.info("Starting DeviceDataManager...");
 
-		// connect first, so the client is ready before any data starts flowing
+		// connect first, so the client is ready before any data starts flowing;
+		// the client subscribes to the CDA topics itself, once connected
 		if (this.mqttClient != null) {
 			if (this.mqttClient.connectClient()) {
-				for (ResourceNameEnum topic : CDA_UPSTREAM_TOPICS) {
-					this.mqttClient.subscribeToTopic(topic, ConfigConst.DEFAULT_QOS);
-				}
-
 				_Logger.info("MQTT client connection started.");
 			} else {
-				_Logger.severe("MQTT client did not connect. Not subscribing to CDA topics.");
+				_Logger.severe("MQTT client did not connect. CDA messages will not be received.");
 			}
 		}
 
@@ -252,12 +242,9 @@ public class DeviceDataManager implements IDataMessageListener
 			this.sysPerfMgr.stopManager();
 		}
 
-		// unsubscribe while the connection is still open, then disconnect
+		// the subscriptions stay in the broker's persistent session (stable client ID),
+		// so QoS 1 messages sent while the GDA is down are delivered on reconnect
 		if (this.mqttClient != null) {
-			for (ResourceNameEnum topic : CDA_UPSTREAM_TOPICS) {
-				this.mqttClient.unsubscribeFromTopic(topic);
-			}
-
 			if (this.mqttClient.disconnectClient()) {
 				_Logger.info("MQTT client connection stopped.");
 			}
