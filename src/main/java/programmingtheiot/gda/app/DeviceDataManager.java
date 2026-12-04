@@ -60,6 +60,19 @@ public class DeviceDataManager implements IDataMessageListener
 	private CoapServerGateway coapServer = null;
 	private SystemPerformanceManager sysPerfMgr = null;
 	
+	// humidity analysis
+	private static final int MIN_HUMIDITY_TIME_PAST_THRESHOLD = 10;
+	private static final int MAX_HUMIDITY_TIME_PAST_THRESHOLD = 7200;
+	
+	private int   humidityMaxTimePastThreshold = 300; // seconds
+	private float nominalHumiditySetting       = 40.0f;
+	private float triggerHumidifierFloor       = 30.0f;
+	private float triggerHumidifierCeiling     = 50.0f;
+	
+	// first out-of-range reading of the current excursion (null while in range)
+	private SensorData latestHumiditySensorData   = null;
+	private int        lastKnownHumidifierCommand = ConfigConst.OFF_COMMAND;
+	
 	// constructors
 	
 	public DeviceDataManager()
@@ -172,6 +185,8 @@ public class DeviceDataManager implements IDataMessageListener
 		
 		this.handleUpstreamTransmission(resourceName, jsonData, ConfigConst.DEFAULT_QOS);
 		
+		this.handleIncomingDataAnalysis(resourceName, data);
+		
 		return true;
 	}
 
@@ -268,6 +283,8 @@ public class DeviceDataManager implements IDataMessageListener
 		this.enableSystemPerf =
 			ConfigUtil.getInstance().getBoolean(ConfigConst.GATEWAY_DEVICE, ConfigConst.ENABLE_SYSTEM_PERF_KEY);
 		
+		initHumidityAnalysisParameters();
+		
 		if (this.enableSystemPerf) {
 			this.sysPerfMgr = new SystemPerformanceManager();
 			this.sysPerfMgr.setDataMessageListener(this);
@@ -304,6 +321,166 @@ public class DeviceDataManager implements IDataMessageListener
 	private void handleIncomingDataAnalysis(ResourceNameEnum resourceName, ActuatorData data)
 	{
 		_Logger.info("Analyzing incoming actuator data from " + resourceName + ": " + data.getName());
+	}
+	
+	/**
+	 * Checks incoming sensor data for conditions the GDA acts on. Only humidity
+	 * readings are analyzed for now.
+	 * 
+	 * @param resourceName The resource the data arrived on.
+	 * @param data The sensor data.
+	 */
+	private void handleIncomingDataAnalysis(ResourceNameEnum resourceName, SensorData data)
+	{
+		if (data.getTypeID() == ConfigConst.HUMIDITY_SENSOR_TYPE) {
+			handleHumiditySensorAnalysis(resourceName, data);
+		}
+	}
+	
+	/**
+	 * Sends a humidifier command to the CDA when humidity has stayed out of range
+	 * for longer than {@link #humidityMaxTimePastThreshold} seconds: ON (target
+	 * {@link #nominalHumiditySetting}) when too low, OFF when too high. A command
+	 * equal to the last one sent is not repeated.
+	 * 
+	 * @param resourceName The resource the data arrived on.
+	 * @param data The humidity sensor data.
+	 */
+	private void handleHumiditySensorAnalysis(ResourceNameEnum resourceName, SensorData data)
+	{
+		float   humidity = data.getValue();
+		boolean isLow    = humidity < this.triggerHumidifierFloor;
+		boolean isHigh   = humidity > this.triggerHumidifierCeiling;
+		
+		_Logger.fine("Analyzing humidity from " + resourceName + ": " + humidity);
+		
+		if (! isLow && ! isHigh) {
+			// back in range: the next excursion starts its own timer
+			this.latestHumiditySensorData = null;
+			return;
+		}
+		
+		// a reading on the other side of the range starts a new excursion
+		if (this.latestHumiditySensorData != null) {
+			boolean wasLow = this.latestHumiditySensorData.getValue() < this.triggerHumidifierFloor;
+			
+			if (wasLow != isLow) {
+				this.latestHumiditySensorData = null;
+			}
+		}
+		
+		if (this.latestHumiditySensorData == null) {
+			this.latestHumiditySensorData = data;
+			
+			_Logger.info(
+				"Humidity out of range (" + humidity + "). Acting if it stays out of range for " +
+				this.humidityMaxTimePastThreshold + " s.");
+			
+			return;
+		}
+		
+		long elapsedSecs =
+			(data.getTimeStampMillis() - this.latestHumiditySensorData.getTimeStampMillis()) / 1000L;
+		
+		if (elapsedSecs < this.humidityMaxTimePastThreshold) {
+			return;
+		}
+		
+		int command = (isLow ? ConfigConst.ON_COMMAND : ConfigConst.OFF_COMMAND);
+		
+		if (command == this.lastKnownHumidifierCommand) {
+			_Logger.fine("Humidifier command unchanged. Not sending it again: " + command);
+			return;
+		}
+		
+		ActuatorData actuatorData = new ActuatorData();
+		actuatorData.setName(ConfigConst.HUMIDIFIER_ACTUATOR_NAME);
+		actuatorData.setTypeID(ConfigConst.HUMIDIFIER_ACTUATOR_TYPE);
+		// the CDA only executes commands addressed to its own location ID
+		actuatorData.setLocationID(data.getLocationID());
+		actuatorData.setCommand(command);
+		actuatorData.setValue(isLow ? this.nominalHumiditySetting : humidity);
+		actuatorData.setStateData(
+			"Humidity " + humidity + " out of range for " + elapsedSecs + " s");
+		
+		_Logger.info(
+			"Humidity " + humidity + " out of range for " + elapsedSecs + " s. Sending humidifier " +
+			(isLow ? "ON" : "OFF") + " command to the CDA.");
+		
+		if (sendActuatorCommandtoCda(ResourceNameEnum.CDA_ACTUATOR_CMD_RESOURCE, actuatorData)) {
+			this.lastKnownHumidifierCommand = command;
+		}
+		
+		this.latestHumiditySensorData = null;
+	}
+	
+	/**
+	 * Sends an actuator command to the CDA over every enabled channel: MQTT
+	 * (CDA_ACTUATOR_CMD_RESOURCE) and, with the CoAP server enabled, the
+	 * observable actuator command resource.
+	 * 
+	 * @param resourceName The CDA actuator command resource.
+	 * @param data The actuator command.
+	 * @return boolean True if at least one channel accepted the command.
+	 */
+	private boolean sendActuatorCommandtoCda(ResourceNameEnum resourceName, ActuatorData data)
+	{
+		boolean isSent = false;
+		
+		if (this.actuatorDataListener != null) {
+			isSent = this.actuatorDataListener.onActuatorDataUpdate(data) || isSent;
+		}
+		
+		if (this.mqttClient != null) {
+			String jsonData = DataUtil.getInstance().actuatorDataToJson(data);
+			
+			isSent = this.mqttClient.publishMessage(resourceName, jsonData, ConfigConst.DEFAULT_QOS) || isSent;
+		}
+		
+		if (! isSent) {
+			_Logger.warning("No channel accepted the actuator command for the CDA: " + data);
+		}
+		
+		return isSent;
+	}
+	
+	/**
+	 * Loads the humidity analysis parameters from the [GatewayDevice] section,
+	 * keeping the defaults for missing values and bounding the time threshold.
+	 */
+	private void initHumidityAnalysisParameters()
+	{
+		ConfigUtil configUtil = ConfigUtil.getInstance();
+		
+		this.humidityMaxTimePastThreshold =
+			configUtil.getInteger(
+				ConfigConst.GATEWAY_DEVICE, ConfigConst.HUMIDITY_MAX_TIME_PAST_THRESHOLD, this.humidityMaxTimePastThreshold);
+		
+		this.nominalHumiditySetting =
+			configUtil.getFloat(
+				ConfigConst.GATEWAY_DEVICE, ConfigConst.NOMINAL_HUMIDITY_SETTING, this.nominalHumiditySetting);
+		
+		this.triggerHumidifierFloor =
+			configUtil.getFloat(
+				ConfigConst.GATEWAY_DEVICE, ConfigConst.TRIGGER_HUMIDIFIER_FLOOR, this.triggerHumidifierFloor);
+		
+		this.triggerHumidifierCeiling =
+			configUtil.getFloat(
+				ConfigConst.GATEWAY_DEVICE, ConfigConst.TRIGGER_HUMIDIFIER_CEILING, this.triggerHumidifierCeiling);
+		
+		if (this.humidityMaxTimePastThreshold < MIN_HUMIDITY_TIME_PAST_THRESHOLD ||
+			this.humidityMaxTimePastThreshold > MAX_HUMIDITY_TIME_PAST_THRESHOLD)
+		{
+			_Logger.warning(
+				"humidityMaxTimePastThreshold out of range (" + MIN_HUMIDITY_TIME_PAST_THRESHOLD + "-" +
+				MAX_HUMIDITY_TIME_PAST_THRESHOLD + " s): " + this.humidityMaxTimePastThreshold + ". Using 300 s.");
+			
+			this.humidityMaxTimePastThreshold = 300;
+		}
+		
+		_Logger.info(
+			"Humidity analysis: floor = " + this.triggerHumidifierFloor + ", ceiling = " + this.triggerHumidifierCeiling +
+			", nominal = " + this.nominalHumiditySetting + ", time threshold = " + this.humidityMaxTimePastThreshold + " s");
 	}
 	
 	private void handleUpstreamTransmission(ResourceNameEnum resourceName, String jsonData, int qos)

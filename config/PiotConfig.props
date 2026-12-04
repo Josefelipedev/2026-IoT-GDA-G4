@@ -80,3 +80,11 @@ enableSystemPerformance = True
 testGdaDataPath         = /tmp/gda-data
 testCdaDataPath         = /tmp/cda-data
 testEmptyApp            = False
+
+# humidity analysis: when the CDA's humidity stays below the floor (or above the
+# ceiling) for more than humidityMaxTimePastThreshold seconds, the GDA sends a
+# humidifier ON (target nominalHumiditySetting) or OFF command to the CDA
+humidityMaxTimePastThreshold = 30
+nominalHumiditySetting       = 40.0
+triggerHumidifierFloor       = 30.0
+triggerHumidifierCeiling     = 50.0

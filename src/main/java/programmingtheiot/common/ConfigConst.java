@@ -201,6 +201,12 @@ public class ConfigConst
 	
 	public static final String ENABLE_RUN_FOREVER_KEY        = "enableRunForever";
 	
+	// humidity analysis (GDA -> CDA humidifier actuation)
+	public static final String HUMIDITY_MAX_TIME_PAST_THRESHOLD = "humidityMaxTimePastThreshold";
+	public static final String NOMINAL_HUMIDITY_SETTING         = "nominalHumiditySetting";
+	public static final String TRIGGER_HUMIDIFIER_FLOOR         = "triggerHumidifierFloor";
+	public static final String TRIGGER_HUMIDIFIER_CEILING       = "triggerHumidifierCeiling";
+	
 	public static final String AWS_CLOUD_SVC_NAME     = "AWS";
 	public static final String AZURE_CLOUD_SVC_NAME   = "Azure";
 	public static final String GCP_CLOUD_SVC_NAME     = "GCP";
