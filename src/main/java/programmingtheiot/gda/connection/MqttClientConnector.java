@@ -59,6 +59,12 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 	// how long connect / disconnect wait for the broker before giving up
 	private static final long CONNECTION_TIMEOUT_MILLIS = 10000L;
 
+	// QoS 1 / 2 publishes the async client keeps in flight (paho's default is 10)
+	private static final int  MAX_INFLIGHT_MSGS = 1000;
+
+	// how long a publish waits for a free in-flight slot before giving up
+	private static final long PUBLISH_TIMEOUT_MILLIS = 5000L;
+
 	// params
 
 	private MqttAsyncClient      mqttClient      = null;
@@ -219,10 +225,30 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 			_Logger.fine("Publishing message to topic: " + topicName.getResourceName() + " (QoS " + qos + ")");
 
-			// the async client returns at once; deliveryComplete() runs when the QoS handshake finishes
-			this.mqttClient.publish(topicName.getResourceName(), mqttMsg);
+			// the async client returns at once; deliveryComplete() runs when the QoS handshake finishes.
+			// When too many QoS 1 / 2 publishes are in flight, paho rejects the publish, so wait
+			// briefly for a free slot instead of dropping the message
+			long deadline = System.currentTimeMillis() + PUBLISH_TIMEOUT_MILLIS;
 
-			return true;
+			while (true) {
+				try {
+					this.mqttClient.publish(topicName.getResourceName(), mqttMsg);
+
+					return true;
+				} catch (MqttException e) {
+					if (e.getReasonCode() != MqttException.REASON_CODE_MAX_INFLIGHT ||
+						System.currentTimeMillis() >= deadline)
+					{
+						throw e;
+					}
+
+					Thread.sleep(1L);
+				}
+			}
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+
+			_Logger.warning("Interrupted while waiting to publish to topic: " + topicName.getResourceName());
 		} catch (MqttException e) {
 			_Logger.log(Level.SEVERE, "Failed to publish MQTT message to topic: " + topicName.getResourceName(), e);
 		}
@@ -429,6 +455,7 @@ public class MqttClientConnector implements IPubSubClient, MqttCallbackExtended
 
 		this.connOpts.setKeepAliveInterval(this.brokerKeepAlive);
 		this.connOpts.setCleanSession(this.useCleanSession);
+		this.connOpts.setMaxInflight(MAX_INFLIGHT_MSGS);
 
 		// NOTE: auto-reconnect can be a useful connection recovery feature
 		this.connOpts.setAutomaticReconnect(this.enableAutoReconnect);
